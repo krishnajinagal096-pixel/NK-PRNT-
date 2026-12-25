@@ -1,0 +1,145 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<title>Simple Camera</title>
+<style>
+  *{box-sizing:border-box;margin:0;padding:0;-webkit-tap-highlight-color:transparent}
+  html,body{height:100%;background:#000;color:#fff;font-family:system-ui,sans-serif;overflow:hidden;touch-action:none}
+  #wrap{position:fixed;inset:0;overflow:hidden}
+  video{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;transform-origin:center center}
+  .top{position:absolute;top:0;left:0;right:0;display:flex;justify-content:space-between;padding:14px 16px;z-index:2}
+  .btn{background:rgba(0,0,0,.45);border:none;color:#fff;border-radius:22px;min-width:44px;height:44px;padding:0 14px;font-size:15px}
+  .btn.on{background:#ffc107;color:#000}
+  .zooms{position:absolute;bottom:168px;left:0;right:0;display:flex;justify-content:center;gap:10px;z-index:2}
+  .zooms .btn{min-width:56px}
+  .zooms .btn.sel{background:#fff;color:#000}
+  .bottom{position:absolute;bottom:0;left:0;right:0;height:150px;display:flex;align-items:center;justify-content:space-around;padding-bottom:20px;z-index:2;background:linear-gradient(transparent,rgba(0,0,0,.6))}
+  #shutter{width:76px;height:76px;border-radius:50%;border:5px solid #fff;background:transparent;padding:0;cursor:pointer}
+  #shutter span{display:block;width:58px;height:58px;margin:auto;border-radius:50%;background:#fff}
+  #shutter:active span{transform:scale(.9)}
+  #thumb{width:52px;height:52px;border-radius:10px;border:2px solid #fff;object-fit:cover;display:none}
+  #hint{position:absolute;top:70px;left:0;right:0;text-align:center;font-size:14px;color:#ffeb3b;z-index:2;padding:0 20px}
+  #flashFx{position:absolute;inset:0;background:#fff;opacity:0;pointer-events:none;transition:opacity .2s;z-index:3}
+  #flashFx.show{opacity:.85}
+</style>
+</head>
+<body>
+<div id="wrap">
+  <video id="video" autoplay playsinline muted></video>
+  <div id="flashFx"></div>
+  <div class="top">
+    <button class="btn" id="flash">Flash Off</button>
+    <button class="btn" id="switch">Flip</button>
+  </div>
+  <div id="hint"></div>
+  <div class="zooms">
+    <button class="btn sel" data-z="1">1x</button>
+    <button class="btn" data-z="2">2x</button>
+  </div>
+  <div class="bottom">
+    <img id="thumb" alt="Last photo">
+    <button id="shutter" aria-label="Take photo"><span></span></button>
+    <div style="width:52px"></div>
+  </div>
+</div>
+<canvas id="canvas" hidden></canvas>
+
+<script>
+const $ = id => document.getElementById(id);
+const video = $('video'), canvas = $('canvas'), ctx = canvas.getContext('2d');
+let stream = null, track = null, caps = {}, facing = 'environment';
+let flashOn = false, zoom = 1, minZ = 1, maxZ = 4, hwZoom = false, busy = false;
+
+async function start() {
+  if (stream) stream.getTracks().forEach(t => t.stop());
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({
+      video: { facingMode: { ideal: facing }, width: { ideal: 4096 }, height: { ideal: 2160 } },
+      audio: false
+    });
+  } catch (e) {
+    $('hint').textContent = 'Camera unavailable. Allow camera access and open this page over HTTPS.';
+    return;
+  }
+  video.srcObject = stream;
+  track = stream.getVideoTracks()[0];
+  caps = track.getCapabilities ? track.getCapabilities() : {};
+  hwZoom = !!caps.zoom;
+  if (hwZoom) { minZ = caps.zoom.min; maxZ = caps.zoom.max; }
+  $('flash').style.display = caps.torch ? '' : 'none';
+  $('hint').textContent = '';
+  setZoom(1);
+  setTorch(flashOn);
+}
+
+function setZoom(z) {
+  zoom = Math.min(maxZ, Math.max(minZ, z));
+  if (hwZoom) track.applyConstraints({ advanced: [{ zoom }] }).catch(() => {});
+  else video.style.transform = `scale(${zoom})`;
+  document.querySelectorAll('.zooms .btn').forEach(b =>
+    b.classList.toggle('sel', Math.abs(Number(b.dataset.z) - zoom) < 0.05));
+}
+
+function setTorch(on) {
+  if (!track || !caps.torch) return;
+  track.applyConstraints({ advanced: [{ torch: on }] }).catch(() => {});
+}
+
+async function capture() {
+  if (busy) return;
+  busy = true;
+  $('flashFx').classList.add('show');
+  setTimeout(() => $('flashFx').classList.remove('show'), 150);
+  try {
+    let blob = null;
+    if (hwZoom && 'ImageCapture' in window) {
+      try { blob = await new ImageCapture(track).takePhoto(); } catch (e) {}
+    }
+    if (!blob) {
+      const vw = video.videoWidth, vh = video.videoHeight;
+      const crop = hwZoom ? 1 : zoom;
+      const cw = vw / crop, ch = vh / crop;
+      canvas.width = vw; canvas.height = vh;
+      ctx.drawImage(video, (vw - cw) / 2, (vh - ch) / 2, cw, ch, 0, 0, vw, vh);
+      blob = await new Promise(r => canvas.toBlob(r, 'image/jpeg', 0.95));
+    }
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url; a.download = `photo_${Date.now()}.jpg`; a.click();
+    $('thumb').src = url; $('thumb').style.display = 'block';
+    $('thumb').onclick = () => window.open(url);
+  } catch (e) {
+    $('hint').textContent = 'Could not take photo. Try again.';
+  } finally {
+    busy = false;
+  }
+}
+
+$('shutter').onclick = capture;
+$('flash').onclick = () => {
+  flashOn = !flashOn;
+  $('flash').textContent = flashOn ? 'Flash On' : 'Flash Off';
+  $('flash').classList.toggle('on', flashOn);
+  setTorch(flashOn);
+};
+$('switch').onclick = () => { facing = facing === 'environment' ? 'user' : 'environment'; start(); };
+document.querySelectorAll('.zooms .btn').forEach(b => b.onclick = () => setZoom(Number(b.dataset.z)));
+
+// Pinch to zoom
+let pinchStart = 0, pinchZoom = 1;
+const dist = t => Math.hypot(t[0].clientX - t[1].clientX, t[0].clientY - t[1].clientY);
+$('wrap').addEventListener('touchstart', e => {
+  if (e.touches.length === 2) { pinchStart = dist(e.touches); pinchZoom = zoom; }
+}, { passive: true });
+$('wrap').addEventListener('touchmove', e => {
+  if (e.touches.length === 2 && pinchStart) setZoom(pinchZoom * dist(e.touches) / pinchStart);
+}, { passive: true });
+
+document.addEventListener('visibilitychange', () => { if (!document.hidden && !stream) start(); });
+start();
+</script>
+</body>
+</html>
